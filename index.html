@@ -589,6 +589,13 @@
   }
 
   .candidate-meta { grid-area: meta; font-size: 0.68rem; color: var(--text-faint); text-align: right; line-height: 1.6; }
+    /* Пользователь, 2026-12-14 (идея Ани, Юлия согласовала): «Принимает ИС»
+       в правом нижнем углу карточки; менять могут Аня, Алёна и Юлия. */
+    .is-acceptor { margin-top: 0.35rem; display: flex; align-items: center; justify-content: flex-end; gap: 0.35rem; flex-wrap: wrap; }
+    .is-acceptor .k { color: var(--text-muted, var(--text-faint)); }
+    .is-acceptor select { padding: 0.15rem 0.4rem; font-size: 0.72rem; }
+    .is-acceptor .saved { color: var(--success); font-size: 0.75rem; }
+    .is-acceptor .failed { color: var(--danger); font-size: 0.75rem; }
   .candidate-meta b { color: var(--text-muted); font-weight: 600; }
   /* Пользователь, 2026-09-24: «7 дней до ...» переехало сюда, под дату —
      дата уже не дублируется рядом с пилюлей риска в отдельной колонке. */
@@ -606,6 +613,7 @@
       grid-template-areas: "id id" "badges badges" "progress evals" "meta meta";
     }
     .candidate-meta { text-align: left; }
+    .is-acceptor { justify-content: flex-start; }
   }
   @media (max-width: 560px) {
     .candidate-row { grid-template-columns: 1fr; grid-template-areas: "id" "badges" "progress" "evals" "meta"; }
@@ -1161,6 +1169,45 @@
 
   // ---- data ------------------------------------------------------------
   var allRows = [];
+  // Пользователь, 2026-12-14: «Принимает ИС» — права и варианты отдаёт бэкенд.
+  var canEditIsAcceptor = false;
+  var isAcceptorChoices = ["ГД", "ЗГД", "ЗГД+ОД", "Рук"];
+
+  function isAcceptorHtml(r) {
+    if (r.employee_id == null) return "";
+    if (!canEditIsAcceptor) {
+      return '<div class="is-acceptor"><span class="k">Принимает ИС:</span> <b>' + esc(r.is_acceptor || "—") + '</b></div>';
+    }
+    var options = ['<option value="">не выбрано</option>'].concat(isAcceptorChoices.map(function (c) {
+      return '<option value="' + esc(c) + '"' + (r.is_acceptor === c ? " selected" : "") + '>' + esc(c) + '</option>';
+    }));
+    return '<div class="is-acceptor"><span class="k">Принимает ИС:</span>' +
+      '<select class="is-acceptor-select" data-employee-id="' + r.employee_id + '" aria-label="Принимает ИС: ' + esc(r.full_name) + '">' +
+      options.join("") + '</select><span class="is-acceptor-status"></span></div>';
+  }
+
+  function saveIsAcceptor(sel) {
+    var employeeId = Number(sel.getAttribute("data-employee-id"));
+    var value = sel.value;
+    var status = sel.parentNode.querySelector(".is-acceptor-status");
+    status.className = "is-acceptor-status";
+    status.textContent = "…";
+    var body = new URLSearchParams();
+    body.append("token", getToken());
+    body.append("employee_id", String(employeeId));
+    body.append("value", value);
+    fetch(API_BASE + "/api/is_acceptor", { method: "POST", body: body })
+      .then(function (r) {
+        if (!r.ok) throw new Error("http " + r.status);
+        allRows.forEach(function (row) { if (row.employee_id === employeeId) row.is_acceptor = value || null; });
+        status.className = "is-acceptor-status saved";
+        status.textContent = "сохранено";
+      })
+      .catch(function () {
+        status.className = "is-acceptor-status failed";
+        status.textContent = "не сохранилось";
+      });
+  }
 
   function fetchData() {
     var token = getToken();
@@ -1172,6 +1219,8 @@
       })
       .then(function (payload) {
         allRows = payload.rows || [];
+        canEditIsAcceptor = !!payload.can_edit_is_acceptor;
+        if (payload.is_acceptor_choices && payload.is_acceptor_choices.length) isAcceptorChoices = payload.is_acceptor_choices;
         document.getElementById("gate").style.display = "none";
         document.getElementById("app").style.display = "block";
         var now = new Date();
@@ -2713,12 +2762,21 @@
         '<div>Завершение ИС: <b>' + formatDate(r.is_end_date) + '</b>' +
         (endRelative ? '<span class="relative ' + endCls + '">' + esc(endRelative) + '</span>' : "") + '</div>' +
         evalLine +
+        isAcceptorHtml(r) +
         '</div>';
 
       return '<article class="candidate-row' + (isBlocked ? ' is-blocked' : '') + (r.is_departed ? ' is-departed-row' : '') + '" data-idx="' + rows.indexOf(r) +
         '" style="border-left:5px solid ' + CATEGORY_STRIPE[category] + '" role="button" tabindex="0" aria-label="Открыть карточку: ' + esc(r.full_name) + '">' +
         idBlock + badges + progress + evalsHtml + meta + '</article>';
     }).join("");
+
+    wrap.querySelectorAll(".is-acceptor-select").forEach(function (sel) {
+      // Клик по списку не должен открывать карточку сотрудника.
+      ["click", "keydown", "mousedown"].forEach(function (ev) {
+        sel.addEventListener(ev, function (e) { e.stopPropagation(); });
+      });
+      sel.addEventListener("change", function () { saveIsAcceptor(sel); });
+    });
 
     wrap.querySelectorAll(".candidate-row").forEach(function (rowEl) {
       var open = function () { openCandidateModal(rows[Number(rowEl.getAttribute("data-idx"))]); };
