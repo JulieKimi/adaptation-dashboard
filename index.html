@@ -421,6 +421,9 @@
   .mgr-table .bad { color: color-mix(in srgb, var(--danger) 70%, var(--text-muted)); font-weight: 700; }
   /* Таблица ИС (ТЗ Ани Стриги, 2026-09-24) — замена ручной таблицы в Google-листе */
   .is-table-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.6rem; margin-bottom: 0.7rem; }
+  .line-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+  .line-filters select { font: inherit; font-size: 0.8rem; padding: 0.3rem 0.5rem; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); }
+  .is-table.line-table th, .is-table.line-table td { text-align: left; }
   .is-table-bar .count { font-size: 0.78rem; color: var(--text-muted); }
   .is-table-wrap { max-height: 72vh; overflow: auto; border: 1px solid var(--border); border-radius: 10px; }
   .is-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 0.78rem; min-width: 1100px; }
@@ -856,6 +859,7 @@
     <div class="view-tabs" role="tablist" aria-label="Лист дашборда">
       <button class="view-tab active" role="tab" aria-selected="true" data-view="main" id="tabMain">Основное</button>
       <button class="view-tab" role="tab" aria-selected="false" data-view="internal" id="tabInternal">Метрики отдела адаптации</button>
+      <button class="view-tab" role="tab" aria-selected="false" data-view="line" id="tabLine">Линейный персонал</button>
     </div>
 
     <div id="viewMain">
@@ -921,6 +925,29 @@
       <div class="empty" id="empty" style="display:none">Ничего не найдено по заданным фильтрам.</div>
     </section>
 
+    </div>
+
+    <!-- Пользователь, 2026-12-22 (идея Ани, задача поддержки 1100269, Юлия согласовала): линейный персонал бара
+         (официант, повар, бармен, хостес, менеджер зала) отдельно от остальных должностей. Концепция и бар — из
+         «Реестра аббревиатур»; если бар по карточке не понять, его выбирают здесь Аня, Алёна или Юлия. -->
+    <div id="viewLine" hidden>
+    <section class="fade-in d2">
+      <h2>Адаптация линейного персонала бара</h2>
+      <div class="chart-card">
+        <div class="is-table-bar">
+          <span class="count" id="lineCount"></span>
+          <span class="line-filters">
+            <select id="lineConceptFilter" aria-label="Концепция"><option value="">Все концепции</option></select>
+            <select id="lineBarFilter" aria-label="Бар"><option value="">Все бары</option></select>
+            <label class="toolbar-check"><input type="checkbox" id="lineShowArchived"> завершившие и уволенные</label>
+            <button class="toolbar-link" id="lineCsv" type="button">⬇ CSV</button>
+          </span>
+        </div>
+        <div class="chart-note" id="lineError" hidden></div>
+        <div class="is-table-wrap" id="lineTable"></div>
+        <div class="chart-note">Бар курсивом — подсказка по карточке сотрудника; выбери бар в списке, чтобы закрепить. Нажми на строку — карточка.</div>
+      </div>
+    </section>
     </div>
 
     <div id="viewInternal" hidden>
@@ -1221,6 +1248,8 @@
         allRows = payload.rows || [];
         canEditIsAcceptor = !!payload.can_edit_is_acceptor;
         if (payload.is_acceptor_choices && payload.is_acceptor_choices.length) isAcceptorChoices = payload.is_acceptor_choices;
+        lineBars = payload.line_bars || [];
+        lineBarsError = payload.line_bars_error || null;
         document.getElementById("gate").style.display = "none";
         document.getElementById("app").style.display = "block";
         var now = new Date();
@@ -1509,7 +1538,109 @@
     var showArchived = document.getElementById("showArchived").checked || statusFilterValue === "done" || statusFilterValue === "departed" || statusFilterValue === "nois_done";
     renderCards(showArchived ? rows : rows.filter(function (r) { return !isArchivedRow(r); }));
     renderRetentionStats(allRows);
+    renderLineTable();
     syncURL();
+  }
+
+  // ---- линейный персонал (2026-12-22, идея Ани) ------------------------
+  var lineBars = [];
+  var lineBarsError = null;
+
+  function lineBarOf(r) { return r.line_bar || r.line_bar_suggested || ""; }
+  function lineConceptOf(r) {
+    var bar = lineBarOf(r);
+    return bar ? bar.split(/[ _]/)[0] : (r.line_concept || "");
+  }
+  function lineRows() {
+    var concept = document.getElementById("lineConceptFilter").value;
+    var bar = document.getElementById("lineBarFilter").value;
+    var archived = document.getElementById("lineShowArchived").checked;
+    return allRows.filter(function (r) {
+      if (!r.is_line_staff) return false;
+      if (!archived && isArchivedRow(r)) return false;
+      if (concept && lineConceptOf(r) !== concept) return false;
+      if (bar && lineBarOf(r) !== bar) return false;
+      return true;
+    });
+  }
+  function fillLineFilters() {
+    var all = allRows.filter(function (r) { return r.is_line_staff; });
+    [["lineConceptFilter", lineConceptOf, "Все концепции"], ["lineBarFilter", lineBarOf, "Все бары"]].forEach(function (f) {
+      var sel = document.getElementById(f[0]);
+      var cur = sel.value;
+      var vals = all.map(f[1]).filter(Boolean).filter(function (v, i, a) { return a.indexOf(v) === i; }).sort();
+      sel.innerHTML = '<option value="">' + f[2] + '</option>' + vals.map(function (v) {
+        return '<option' + (v === cur ? " selected" : "") + '>' + esc(v) + '</option>';
+      }).join("");
+    });
+  }
+  function lineBarCell(r) {
+    var bar = lineBarOf(r);
+    if (!canEditIsAcceptor || r.employee_id == null) {
+      return bar ? (r.line_bar ? esc(bar) : '<i>' + esc(bar) + '</i>') : '<span class="muted">—</span>';
+    }
+    var opts = ['<option value="">' + (r.line_bar_suggested ? "подсказка: " + esc(r.line_bar_suggested) : "не выбран") + '</option>']
+      .concat(lineBars.map(function (b) {
+        return '<option value="' + esc(b.abbr) + '"' + (r.line_bar === b.abbr ? " selected" : "") + '>' +
+          esc(b.abbr) + ' · ' + esc(b.city) + '</option>';
+      }));
+    return '<select class="line-bar-select" data-employee-id="' + r.employee_id + '" aria-label="Бар: ' + esc(r.full_name) + '">' +
+      opts.join("") + '</select><span class="is-acceptor-status"></span>';
+  }
+  function renderLineTable() {
+    fillLineFilters();
+    var rows = lineRows();
+    var err = document.getElementById("lineError");
+    err.hidden = !lineBarsError;
+    err.textContent = lineBarsError ? "Не удалось прочитать «Реестр аббревиатур» (нужен доступ сервисному аккаунту бота): " + lineBarsError : "";
+    document.getElementById("lineCount").textContent = rows.length + " чел.";
+    var head = ["ФИО", "Должность", "Концепция", "Бар", "Объект в карточке", "Шаг", "Выход"];
+    document.getElementById("lineTable").innerHTML = rows.length ?
+      '<table class="is-table line-table" style="min-width:900px"><thead><tr class="labels">' +
+      head.map(function (h) { return "<th>" + h + "</th>"; }).join("") + '</tr></thead><tbody>' +
+      rows.map(function (r) {
+        return '<tr data-row-idx="' + allRows.indexOf(r) + '">' +
+          '<td class="name">' + esc(r.full_name) + '</td><td>' + esc(r.position || "—") + '</td>' +
+          '<td>' + esc(lineConceptOf(r) || "—") + '</td><td>' + lineBarCell(r) + '</td>' +
+          '<td>' + esc(r.object_name || "—") + '</td><td>' + esc(stepLabel(r.current_step)[0]) + '</td>' +
+          '<td>' + esc(r.start_date ? formatDate(r.start_date) : "—") + '</td></tr>';
+      }).join("") + '</tbody></table>' :
+      '<div class="empty">Нет линейных сотрудников по выбранным фильтрам.</div>';
+  }
+  function saveLineBar(sel) {
+    var employeeId = Number(sel.getAttribute("data-employee-id"));
+    var value = sel.value;
+    var status = sel.parentNode.querySelector(".is-acceptor-status");
+    status.className = "is-acceptor-status";
+    status.textContent = "…";
+    var body = new URLSearchParams();
+    body.append("token", getToken());
+    body.append("employee_id", String(employeeId));
+    body.append("value", value);
+    fetch(API_BASE + "/api/line_bar", { method: "POST", body: body })
+      .then(function (r) {
+        if (!r.ok) throw new Error("http " + r.status);
+        allRows.forEach(function (row) { if (row.employee_id === employeeId) row.line_bar = value || null; });
+        status.className = "is-acceptor-status saved";
+        status.textContent = "сохранено";
+        fillLineFilters();
+      })
+      .catch(function () {
+        status.className = "is-acceptor-status failed";
+        status.textContent = "не сохранилось";
+      });
+  }
+  function downloadLineCsv() {
+    var lines = [["ФИО", "Должность", "Концепция", "Бар", "Объект в карточке", "Шаг", "Выход"]].concat(lineRows().map(function (r) {
+      return [r.full_name, r.position || "", lineConceptOf(r), lineBarOf(r), r.object_name || "", stepLabel(r.current_step)[0], r.start_date || ""];
+    }));
+    var csv = "\ufeff" + lines.map(function (l) {
+      return l.map(function (v) { return '"' + String(v).replace(/"/g, '""') + '"'; }).join(";");
+    }).join("\n");
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    a.download = "lineyny-personal.csv";
+    a.click();
   }
 
   function renderPeriodChip() {
@@ -2016,7 +2147,7 @@
     updatePositionBtn();
     setSel("sortBy", p.get("sort"));
     if (p.get("arch") === "1") document.getElementById("showArchived").checked = true;
-    if (p.get("view") === "internal" || p.get("view") === "main") setView(p.get("view"));
+    if (p.get("view") === "internal" || p.get("view") === "main" || p.get("view") === "line") setView(p.get("view"));
   }
   function syncURL() {
     if (!urlSyncReady) return;
@@ -2033,6 +2164,7 @@
     if (sort && sort !== "overdue_desc") p.set("sort", sort);
     if (document.getElementById("showArchived").checked) p.set("arch", "1");
     if (!document.getElementById("viewInternal").hidden) p.set("view", "internal");
+    if (!document.getElementById("viewLine").hidden) p.set("view", "line");
     var qs = p.toString();
     history.replaceState(null, "", location.pathname + (qs ? "?" + qs : "") + location.hash);
   }
@@ -3279,6 +3411,7 @@
   function setView(view) {
     document.getElementById("viewMain").hidden = view !== "main";
     document.getElementById("viewInternal").hidden = view !== "internal";
+    document.getElementById("viewLine").hidden = view !== "line";
     document.querySelectorAll(".view-tab").forEach(function (b) {
       var on = b.getAttribute("data-view") === view;
       b.classList.toggle("active", on);
@@ -3292,7 +3425,19 @@
   });
   var savedView = null;
   try { savedView = localStorage.getItem("dashboard_view"); } catch (err) { /* private mode */ }
-  setView(savedView === "internal" ? "internal" : "main");
+  setView(savedView === "internal" || savedView === "line" ? savedView : "main");
+  ["lineConceptFilter", "lineBarFilter", "lineShowArchived"].forEach(function (id) {
+    document.getElementById(id).addEventListener("change", renderLineTable);
+  });
+  document.getElementById("lineCsv").addEventListener("click", downloadLineCsv);
+  document.getElementById("lineTable").addEventListener("change", function (e) {
+    if (e.target.classList && e.target.classList.contains("line-bar-select")) saveLineBar(e.target);
+  });
+  document.getElementById("lineTable").addEventListener("click", function (e) {
+    if (e.target.closest && e.target.closest("select")) return;
+    var tr = e.target.closest ? e.target.closest("tr[data-row-idx]") : null;
+    if (tr) openCandidateModal(allRows[Number(tr.getAttribute("data-row-idx"))]);
+  });
 
   document.getElementById("isTableCsv").addEventListener("click", downloadIsTableCsv);
   document.getElementById("copyLinkBtn").addEventListener("click", function () {
